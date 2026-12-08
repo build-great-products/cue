@@ -257,6 +257,8 @@ func leafDescription(short, handler string) string {
 		description += "\n\nProvide exactly one of --text, --text-file, or --stdin. --text is literal and does not decode \\n; use --stdin or --text-file for exact multiline text."
 	case "task.list":
 		description += "\n\nUse either --state (queued, open, working, or done) or --all. Without either, open and working tasks are listed."
+	case "task.waits":
+		description += "\n\nA task arrives at its Slack message's timestamp (else when it was created, or when it left queued if it was created queued). Read is its first move to working, first confirmed reply, or first move to done, whichever is first; first reply is its first confirmed Slack post or reply adapter run; done is its first move to done. Each line gives the count, median, p90, and max over the tasks that got that far, then the five tasks slowest to be read, counting a task still unread by how long it has waited so far. --json adds every task with its source and Slack author."
 	case "task.watch":
 		description += "\n\nEach stdout line is one event: cursor=N change=created|edited|state task=ID version=N state=S source=local|slack|NAME channel=CHANNEL thread=THREAD_TS parent=TASK_ID key=KEY url=URL reply=CHANNEL:THREAD_TS via=ADAPTER text=ESCAPED (channel and thread are empty for non-Slack tasks; parent is set for a thread follow-up; NAME, key, url, reply, and via come from task create --source, --key, --url, --reply-slack, and --reply-via), or one JSON object with --json. Without a cursor, currently open tasks are emitted first. Queued tasks are never emitted; a queued task appears (change=state state=open) when it moves to open. Gateway reconnects are reported on stderr only. Watching never acknowledges or changes tasks."
 	case "purge":
@@ -282,7 +284,7 @@ func leafDescription(short, handler string) string {
 // gateway run. Every leaf that opens the local protocol gets the shared bound.
 func gatewayCallingHandler(handler string) bool {
 	switch handler {
-	case "gateway.reload", "gateway.status", "doctor", "purge", "task.create", "task.list", "task.show", "task.context", "task.watch", "task.update", "task.open", "task.working", "task.done", "task.queue", "task.reply", "effect.list", "effect.inspect", "effect.retry", "file.show", "file.get", "slack.history", "slack.thread", "slack.send", "slack.file", "slack.edit", "slack.delete", "slack.react", "slack.unreact":
+	case "gateway.reload", "gateway.status", "doctor", "purge", "task.create", "task.list", "task.show", "task.context", "task.watch", "task.update", "task.open", "task.working", "task.done", "task.queue", "task.reply", "task.waits", "effect.list", "effect.inspect", "effect.retry", "file.show", "file.get", "slack.history", "slack.thread", "slack.send", "slack.file", "slack.edit", "slack.delete", "slack.react", "slack.unreact":
 		return true
 	default:
 		return false
@@ -361,6 +363,11 @@ func (a App) runTypedCobraHandler(handler string, cmd *cobra.Command, args []str
 		stateChanges, _ := cmd.Flags().GetBool("state-changes")
 		interval, _ := cmd.Flags().GetString("interval")
 		return a.taskWatchTyped(taskWatchOptions{since: since, sinceSet: cmd.Flags().Changed("since"), cursorFile: cursorFile, noBacklog: noBacklog, stateChanges: stateChanges, interval: interval, jsonOut: jsonOut})
+	case "task.waits":
+		since, _ := cmd.Flags().GetString("since")
+		source, _ := cmd.Flags().GetString("source")
+		author, _ := cmd.Flags().GetString("author")
+		return a.taskWaitsTyped(since, source, author, jsonOut)
 	case "task.open", "task.working", "task.done", "task.queue":
 		note, _ := cmd.Flags().GetString("note")
 		requestID, _ := cmd.Flags().GetString("request-id")
@@ -435,6 +442,7 @@ var cobraLeafSpecs = []cobraLeafSpec{
 	{[]string{"task", "working"}, "Move a task to working.", "cue task working TASK [--note TEXT] [--request-id ID] [--json]", false, "local_tasks", "task.working", transitionFlags(), nil},
 	{[]string{"task", "done"}, "Move a task to done.", "cue task done TASK [--note TEXT] [--request-id ID] [--json]", false, "local_tasks", "task.done", transitionFlags(), nil},
 	{[]string{"task", "reply"}, "Reply to a Slack task, optionally completing it after confirmation.", "cue task reply TASK (--text TEXT|--text-file PATH|--stdin) [--done] [--unfurl] [--raw] [--dry-run] [--request-id ID] [--json]", false, protocol.CapabilityTaskReply, "task.reply", append(textFlags(), boolFlag("done", "Complete only after Slack confirms the reply."), boolFlag("unfurl", "Let Slack unfurl link and media previews; by default Cue posts with unfurl_links=false and unfurl_media=false."), rawFlag(), dryRunFlag()), nil},
+	{[]string{"task", "waits"}, "Show how long recent tasks waited to be read, answered, and done.", "cue task waits [--since DURATION] [--source NAME] [--author USER_ID] [--json]", true, protocol.CapabilityTaskWaits, "task.waits", []flagSpec{stringFlag("since", "How far back to look, such as 24h, 90m, or 7d (default 24h; at most 90d)."), stringFlag("source", "Only tasks from this source: slack, local, or a feeder name. By default every source but plain local tasks."), stringFlag("author", "Only Slack tasks from this user ID."), boolFlag("json", "Render the report as JSON.")}, nil},
 	{[]string{"slack", "history"}, "Read a page of recent messages from a Slack channel.", "cue slack history [--channel CHANNEL] [--limit N] [--cursor CURSOR] [--json]", true, protocol.CapabilitySlackPagination, "slack.history", []flagSpec{channelFlag(), intFlag("limit", "Maximum messages to return (default and maximum: 50)."), stringFlag("cursor", "Opaque Slack cursor from the prior page."), boolFlag("json", "Render messages as JSON.")}, nil},
 	{[]string{"slack", "thread"}, "Read a page of a Slack message thread.", "cue slack thread THREAD_TS [--channel CHANNEL|--task TASK] [--limit N] [--cursor CURSOR] [--json]", true, protocol.CapabilitySlackPagination, "slack.thread", []flagSpec{channelFlag(), stringFlag("task", "Slack task whose channel to read."), intFlag("limit", "Maximum messages to return (default and maximum: 50)."), stringFlag("cursor", "Opaque Slack cursor from the prior page."), boolFlag("json", "Render messages as JSON.")}, nil},
 	{[]string{"slack", "send"}, "Send a Slack message or threaded reply.", "cue slack send [--channel CHANNEL] [--thread THREAD_TS] (--text TEXT|--text-file PATH|--stdin) [--unfurl | --file PATH ...] [--task TASK] [--raw] [--dry-run] [--request-id ID] [--json]", false, "slack_effects", "slack.send", append(textFlags(), channelFlag(), stringFlag("thread", "Reply thread timestamp."), stringFlag("task", "Related durable task; also the default channel."), repeatStringFlag("file", "Regular file to upload; repeatable."), boolFlag("unfurl", "Let Slack unfurl link and media previews; by default Cue posts with unfurl_links=false and unfurl_media=false. Not with --file."), rawFlag(), dryRunFlag()), nil},

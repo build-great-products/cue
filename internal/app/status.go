@@ -134,6 +134,9 @@ func renderStatus(a App, s orchstatus.Snapshot) error {
 		fmt.Fprintf(&b, "  %s  %s  %s\n", c.Name, c.State, c.Purpose)
 	}
 	fmt.Fprintf(&b, "Inbox: %d\n", len(s.Inbox))
+	if s.OldestUnread != nil {
+		fmt.Fprintf(&b, "Oldest unread: %s (%s)\n", formatWait(s.OldestUnread.WaitSeconds*1000), s.OldestUnread.ID)
+	}
 	for _, t := range s.Inbox {
 		fmt.Fprintf(&b, "  %s  %s  %s\n", t.ID, t.State, t.Title)
 	}

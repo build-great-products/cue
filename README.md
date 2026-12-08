@@ -27,6 +27,7 @@ The current v1 workflow includes:
 - tasks from other systems, labelled with a source name, deduplicated by an external key, and optionally answered in a Slack thread (see [Feeding tasks from other systems](#feeding-tasks-from-other-systems));
 - `task watch`, a one-line-per-event task stream with a durable resume cursor;
 - `status`, a redacted JSON snapshot of the agent session, its child sessions in tmux, and the inbox and queue, for a dashboard (see [Agent status snapshot](#agent-status-snapshot));
+- `task waits`, how long recent tasks waited to be read, answered, and done (see [Wait times](#wait-times));
 - explicit Slack reads, replies, edits, deletes, reactions, and file uploads;
 - configurable formatting of every outgoing message, which links `#1234` to its pull request by default (see [Message formatting](#message-formatting));
 - Slack lifecycle reactions that mirror task state;
@@ -336,6 +337,7 @@ cue doctor --json
  "children":[{"name":"claude-crm-book","purpose":"...","state":"working","startedAt":"...","lastAction":{"at":"...","tool":"Edit","description":"book.ts"},"prs":[{"number":2909,"url":"https://github.com/..."}],"tickets":[396]}],
  "inbox":[{"id":"...","state":"open","title":"...","notes":null,"source":"slack","createdAt":"...","url":null,"slackUrl":"https://...","tickets":[]}],
  "queue":[{"id":"...","state":"queued","title":"...","notes":"...","source":"local","createdAt":"...","url":null,"slackUrl":null,"tickets":[410]}],
+ "oldestUnread":{"id":"...","createdAt":"...","waitSeconds":192},
  "errors":[]}
 ```
 
@@ -343,9 +345,34 @@ cue doctor --json
 - **Now** is its newest 30 tool calls, newest first: the tool and the call's `description` (every Bash call has one), else the file it touched or the first line of its command. **lastMessage** is its last text. Only the last 2 MB of the transcript is read, however large it is, and only lines that are assistant messages are decoded.
 - **Children** are the tmux sessions named `--child-prefix` (default `claude-`). The purpose is the first meaningful line of the brief its start command reads (`"$(cat /path/brief.md)"`), else of its first user message. It is working when its session is busy or running a shell, or its status line shows `esc to interrupt`, a shell or a monitor. Its last action comes from the last 512 KB of its own transcript; its PRs from GitHub URLs in the brief and `PR #N` on its status line (in its checkout's `origin` repo); its tickets from factory links and "factory #N" or "ticket #N" in the brief.
 - **Inbox** is the open and working tasks, **queue** the queued ones (see `task add --state queued`), from the gateway (plus `task show` for up to 20 Slack tasks, whose source the list leaves out). The title is the first line, with Slack markup read as text (no leading bot mention, `<url|label>` as the label) and a factory feeder line as `#12 comment by ...: text`; notes are the rest. `--slack-workspace rough-app` turns a Slack task into a thread link.
+- **oldestUnread** is the open task created longest ago and how long it has waited (`null` when nothing is open); the text view shows it as `Oldest unread: 3m12s (ID)`. For a history of waits, see [Wait times](#wait-times).
 - **Redaction:** every text field has secret-looking values replaced by `[redacted]`: bearer and basic credentials, `name=value` or `name: value` where the name holds token, secret, password, key or cookie, credentials in URLs, Slack, GitHub, OpenAI-style and AWS keys, JWTs, PEM private keys, hex runs of 32 or more (commit hashes included), and long base64-looking runs that mix cases and digits. Then each field is capped (descriptions 500 characters, the message 1,000, a purpose or title 300, notes 500), counted in UTF-16 units as JavaScript counts them.
 - `--tmux PATH` is the tmux client; it must match the server's version (an older client gets "server exited unexpectedly", reported as an error, while no server at all is simply no sessions).
 - A source that is missing or fails (tmux, a gateway that is down or too old for `queued`) is a line in `errors`; the rest is still reported. The command takes about 0.1 s of CPU on a 1.3 GB transcript. `--timeout` bounds it (default 10s).
+
+## Wait times
+
+`cue task waits` reports how long recent tasks waited for the agent, from what the ledger already records (no schema change):
+
+```text
+$ cue task waits --since 24h
+Tasks in the last 24h: 41
+Read:        n=40  median 1m05s  p90 9m30s  max 41m12s
+First reply: n=33  median 4m10s  p90 22m00s  max 1h02m
+Done:        n=30  median 12m40s  p90 1h10m  max 5h20m
+Unread now:  1, oldest waiting 3m12s
+Slowest to read:
+  41m12s    AbCdEfGhIjKlMnOpQrStUv  slack U012ABCDEF  can you check the review app for #2911
+  ...
+```
+
+- A task **arrives** at its Slack message's own timestamp, else when it was created. A task created queued starts waiting when it first leaves `queued`; one still queued is promised work, not unread, and is left out.
+- **Read** is the first sign the agent took it up: its first move to `working`, its first confirmed reply, or its first move to `done`, whichever is first. **First reply** is its first confirmed Slack post or file upload related to the task, or its first confirmed reply adapter run (lifecycle reactions do not count). **Done** is its first move to `done`.
+- Each line gives the count, median, p90 and max (nearest rank) over the tasks that got that far. **Slowest to read** counts a task still unread by how long it has waited so far.
+- `--since` takes a Go duration or whole days (`24h`, `90m`, `7d`; default 24h, at most 90d). By default every source except plain local tasks (those made by `task create` without `--source`, which are the agent's own notes) is included; `--source slack|local|NAME` selects one source and `--author USER_ID` one Slack sender. At most the 1,000 newest tasks are read (`truncated` says so).
+- `--json` prints the summary plus every task with its `source`, Slack `author` and `channel`, its text cut to 80 characters, and `read_ms`, `first_reply_ms`, `done_ms`, or `waiting_ms` while unread, so the waits can be split by person.
+
+It needs a gateway that advertises `task_waits_v1`; against an older one it fails with exit 9.
 
 ## Configuration and local state
 

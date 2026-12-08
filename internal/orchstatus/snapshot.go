@@ -27,7 +27,17 @@ type Snapshot struct {
 	Children     []Child      `json:"children"`
 	Inbox        []Task       `json:"inbox"`
 	Queue        []Task       `json:"queue"`
-	Errors       []string     `json:"errors"`
+	// OldestUnread is the open task that has waited longest since it was
+	// created, or null when nothing is open.
+	OldestUnread *Unread  `json:"oldestUnread"`
+	Errors       []string `json:"errors"`
+}
+
+// Unread is an open task the agent has not taken up yet.
+type Unread struct {
+	ID          string `json:"id"`
+	CreatedAt   string `json:"createdAt"`
+	WaitSeconds int64  `json:"waitSeconds"`
 }
 
 // Orchestrator is the orchestrating session itself.
@@ -198,6 +208,9 @@ func Build(ctx context.Context, o Options) Snapshot {
 				if len(s.Inbox) < maxInbox {
 					s.Inbox = append(s.Inbox, buildTask(t, o.SlackWorkspace))
 				}
+				if state == "open" {
+					s.OldestUnread = olderUnread(s.OldestUnread, t, o.Now())
+				}
 			}
 		}
 		if tasks, err := o.Tasks(ctx, "queued"); err != nil {
@@ -211,6 +224,19 @@ func Build(ctx context.Context, o Options) Snapshot {
 		}
 	}
 	return s
+}
+
+// olderUnread keeps whichever of current and t has waited longer.
+func olderUnread(current *Unread, t protocol.TaskDTO, now time.Time) *Unread {
+	created, err := time.Parse(time.RFC3339Nano, t.CreatedAt)
+	if err != nil {
+		return current
+	}
+	wait := max(int64(now.Sub(created)/time.Second), 0)
+	if current != nil && current.WaitSeconds >= wait {
+		return current
+	}
+	return &Unread{ID: t.TaskID, CreatedAt: t.CreatedAt, WaitSeconds: wait}
 }
 
 func buildChild(ctx context.Context, o Options, p Pane) Child {

@@ -64,9 +64,12 @@ const (
 	// state "queued", task.transition and task.list accept it, and
 	// task.changes leaves queued tasks out until they move on.
 	CapabilityTaskQueued = "task_queued_v1"
+	// CapabilityTaskWaits means task.waits reports how long recent tasks
+	// waited to be read, answered, and done.
+	CapabilityTaskWaits = "task_waits_v1"
 )
 
-var ServerCapabilities = []string{CapabilityStatus, CapabilityDoctor, CapabilityLocalTasks, CapabilityRequestDedup, CapabilityConfigReload, CapabilitySlackRuntime, CapabilitySlackReads, CapabilitySlackPagination, CapabilitySlackEffects, CapabilitySlackSourceMetadata, CapabilityFileTransfer, CapabilityMetadataPurge, CapabilityTaskReply, CapabilitySQLitePagination, CapabilityTaskContext, CapabilityTaskChanges, CapabilitySlackChannels, CapabilityTaskSources, CapabilityTaskReplyTargets, CapabilityTaskReplyAdapters, CapabilitySlackUnfurl, CapabilityTaskQueued}
+var ServerCapabilities = []string{CapabilityStatus, CapabilityDoctor, CapabilityLocalTasks, CapabilityRequestDedup, CapabilityConfigReload, CapabilitySlackRuntime, CapabilitySlackReads, CapabilitySlackPagination, CapabilitySlackEffects, CapabilitySlackSourceMetadata, CapabilityFileTransfer, CapabilityMetadataPurge, CapabilityTaskReply, CapabilitySQLitePagination, CapabilityTaskContext, CapabilityTaskChanges, CapabilitySlackChannels, CapabilityTaskSources, CapabilityTaskReplyTargets, CapabilityTaskReplyAdapters, CapabilitySlackUnfurl, CapabilityTaskQueued, CapabilityTaskWaits}
 
 var (
 	ErrEmptyFrame    = errors.New("protocol: empty frame")
@@ -558,6 +561,62 @@ type TaskListDTO struct {
 	NextCursor string    `json:"next_cursor,omitempty"`
 }
 
+// MaxTaskWaitsWindowSeconds bounds task.waits to the last 90 days.
+const MaxTaskWaitsWindowSeconds = 90 * 24 * 60 * 60
+
+// TaskWaitsParams selects the tasks created in the last WindowSeconds. An
+// empty Source selects every source except plain local tasks; Author selects
+// one Slack sender.
+type TaskWaitsParams struct {
+	WindowSeconds int64  `json:"window_seconds"`
+	Source        string `json:"source,omitempty"`
+	Author        string `json:"author,omitempty"`
+}
+
+// WaitStatsDTO summarizes one measured wait in milliseconds over the tasks
+// that have reached it.
+type WaitStatsDTO struct {
+	Count    int   `json:"count"`
+	MedianMS int64 `json:"median_ms"`
+	P90MS    int64 `json:"p90_ms"`
+	MaxMS    int64 `json:"max_ms"`
+}
+
+// TaskWaitDTO is one task's waits in milliseconds from its arrival. A wait
+// the task has not reached yet is absent; WaitingMS is set instead while it
+// is still unread.
+type TaskWaitDTO struct {
+	TaskID       string `json:"task_id"`
+	State        string `json:"state"`
+	Source       string `json:"source"`
+	Author       string `json:"author,omitempty"`
+	Channel      string `json:"channel,omitempty"`
+	Text         string `json:"text"`
+	ArrivedAt    string `json:"arrived_at"`
+	ReadMS       *int64 `json:"read_ms,omitempty"`
+	FirstReplyMS *int64 `json:"first_reply_ms,omitempty"`
+	DoneMS       *int64 `json:"done_ms,omitempty"`
+	WaitingMS    *int64 `json:"waiting_ms,omitempty"`
+}
+
+// TaskWaitsDTO is the task.waits result. Slowest is the five tasks that
+// waited longest to be read, counting a task still unread by how long it
+// has waited so far. Tasks holds every selected task, newest first, with
+// text cut to one short line.
+type TaskWaitsDTO struct {
+	Since          string        `json:"since"`
+	GeneratedAt    string        `json:"generated_at"`
+	Count          int           `json:"count"`
+	Read           WaitStatsDTO  `json:"read"`
+	FirstReply     WaitStatsDTO  `json:"first_reply"`
+	Done           WaitStatsDTO  `json:"done"`
+	Unread         int           `json:"unread"`
+	OldestUnreadMS *int64        `json:"oldest_unread_ms,omitempty"`
+	Slowest        []TaskWaitDTO `json:"slowest"`
+	Tasks          []TaskWaitDTO `json:"tasks"`
+	Truncated      bool          `json:"truncated,omitempty"`
+}
+
 // ConfigReloadDTO deliberately contains no configuration values or secrets.
 // SlackNetworkVerificationDeferred is true for a local-only gateway that did
 // not make Slack network verification part of reload activation.
@@ -692,6 +751,8 @@ func ValidateParams(command string, raw json.RawMessage) error {
 		target = &TaskTransitionParams{}
 	case "task.reply":
 		target = &TaskReplyParams{}
+	case "task.waits":
+		target = &TaskWaitsParams{}
 	default:
 		return fmt.Errorf("protocol: unknown command %q", command)
 	}
@@ -759,6 +820,10 @@ func ValidateParams(command string, raw json.RawMessage) error {
 	case *TaskReplyParams:
 		if !validTaskSelector(p.Task) || !validText(p.Text, true) {
 			return errors.New("invalid task reply")
+		}
+	case *TaskWaitsParams:
+		if p.WindowSeconds <= 0 || p.WindowSeconds > MaxTaskWaitsWindowSeconds || (p.Source != "" && p.Source != "local" && p.Source != "slack" && !task.ValidSourceName(p.Source)) || (p.Author != "" && slackapi.ValidateUserID(p.Author) != nil) {
+			return errors.New("invalid task waits")
 		}
 	case *TaskListParams:
 		if p.State != nil && !task.State(*p.State).Valid() {
@@ -879,7 +944,7 @@ func decodeStrict(b []byte, v any) error {
 }
 func validCommand(c string) bool {
 	switch c {
-	case "hello", "status.get", "doctor.run", "config.reload", "metadata.purge", "task.create", "task.list", "task.get", "task.context", "task.changes", "task.update", "task.transition", "task.reply", "slack.history", "slack.thread", "slack.send", "slack.file", "slack.edit", "slack.delete", "slack.react", "slack.unreact", "effect.list", "effect.inspect", "effect.retry", "file.show", "file.get", "file.release":
+	case "hello", "status.get", "doctor.run", "config.reload", "metadata.purge", "task.create", "task.list", "task.get", "task.context", "task.changes", "task.update", "task.transition", "task.reply", "task.waits", "slack.history", "slack.thread", "slack.send", "slack.file", "slack.edit", "slack.delete", "slack.react", "slack.unreact", "effect.list", "effect.inspect", "effect.retry", "file.show", "file.get", "file.release":
 		return true
 	}
 	return false

@@ -738,6 +738,15 @@ func (s *Server) dispatchConnection(ctx context.Context, r protocol.Request, con
 		if err == nil {
 			result = taskChangesDTO(changes, p.After, head)
 		}
+	case "task.waits":
+		var p protocol.TaskWaitsParams
+		_ = json.Unmarshal(r.Params, &p)
+		resultType = "task_waits"
+		var waits store.TaskWaitsResult
+		waits, err = s.store.TaskWaits(ctx, time.Duration(p.WindowSeconds)*time.Second, p.Source, p.Author)
+		if err == nil {
+			result = taskWaitsDTO(waits)
+		}
 	case "task.update":
 		var p protocol.TaskUpdateParams
 		_ = json.Unmarshal(r.Params, &p)

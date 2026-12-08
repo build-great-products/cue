@@ -38,7 +38,7 @@ func TestAdditiveCapabilitiesAreAdvertisedWithoutProtocolBump(t *testing.T) {
 	if Version != 1 {
 		t.Fatalf("additive commands unexpectedly changed protocol version to %d", Version)
 	}
-	for _, capability := range []string{CapabilityConfigReload, CapabilityTaskChanges, CapabilityTaskSources, CapabilityTaskReplyTargets, CapabilityTaskQueued} {
+	for _, capability := range []string{CapabilityConfigReload, CapabilityTaskChanges, CapabilityTaskSources, CapabilityTaskReplyTargets, CapabilityTaskQueued, CapabilityTaskWaits} {
 		found := false
 		for _, advertised := range ServerCapabilities {
 			found = found || advertised == capability
@@ -299,6 +299,27 @@ func TestTaskChangesParamsAreStrictAndBounded(t *testing.T) {
 		`{"after":"1"}`:            false,
 	} {
 		if err := ValidateParams("task.changes", json.RawMessage(raw)); (err == nil) != valid {
+			t.Errorf("%s valid=%v err=%v", raw, valid, err)
+		}
+	}
+}
+
+func TestTaskWaitsParamsAreStrictAndBounded(t *testing.T) {
+	for raw, valid := range map[string]bool{
+		`{"window_seconds":86400}`:                      true,
+		`{"window_seconds":7776000}`:                    true,
+		`{"window_seconds":60,"source":"slack"}`:        true,
+		`{"window_seconds":60,"source":"local"}`:        true,
+		`{"window_seconds":60,"source":"factory"}`:      true,
+		`{"window_seconds":60,"author":"U0GEORGE"}`:     true,
+		`{"window_seconds":0}`:                          false,
+		`{}`:                                            false,
+		`{"window_seconds":7776001}`:                    false,
+		`{"window_seconds":60,"source":"Not A Source"}`: false,
+		`{"window_seconds":60,"author":"george"}`:       false,
+		`{"window_seconds":60,"extra":true}`:            false,
+	} {
+		if err := ValidateParams("task.waits", json.RawMessage(raw)); (err == nil) != valid {
 			t.Errorf("%s valid=%v err=%v", raw, valid, err)
 		}
 	}

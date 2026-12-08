@@ -205,7 +205,7 @@ func TestBuild(t *testing.T) {
 		capture: map[string]string{"=claude:": "x\n · esc to interrupt\n", "=claude-crm-book:": "❯ \n  ⏵⏵ bypass permissions on · PR #2909\n"},
 	}
 	tasks := map[string][]protocol.TaskDTO{
-		"open":    {{TaskID: "o1", State: "open", SourceKind: "local", CreatedAt: "2026-11-25T07:00:00Z", Text: "open one"}},
+		"open":    {{TaskID: "o1", State: "open", SourceKind: "local", CreatedAt: "2026-11-25T07:56:48.000000Z", Text: "open one"}, {TaskID: "o2", State: "open", SourceKind: "local", CreatedAt: "2026-11-25T07:59:00.000000Z", Text: "open two"}},
 		"working": {{TaskID: "w1", State: "working", SourceKind: "local", CreatedAt: "2026-11-25T07:00:00Z", Text: "working one, factory #410"}},
 		"queued":  {{TaskID: "q1", State: "queued", SourceKind: "local", CreatedAt: "2026-11-25T07:00:00Z", Text: "Benchmark just qa\n\nWhen idle."}},
 	}
@@ -227,11 +227,15 @@ func TestBuild(t *testing.T) {
 	if c.Name != "claude-crm-book" || c.State != "idle" || c.Purpose != "Ship the booking fix for ticket #396" || c.Tickets[0] != 396 || c.PRs[0].Number != 2909 || *c.StartedAt != "2026-11-24T17:06:40Z" || c.LastAction.Description != "Post with token=[redacted]" {
 		t.Fatalf("child: %+v", c)
 	}
-	if len(s.Inbox) != 2 || s.Inbox[0].ID != "w1" || s.Inbox[0].Tickets[0] != 410 || len(s.Queue) != 1 || s.Queue[0].Title != "Benchmark just qa" || *s.Queue[0].Notes != "When idle." {
+	// The oldest open task, not the older working one.
+	if u := s.OldestUnread; u == nil || u.ID != "o1" || u.WaitSeconds != 192 || u.CreatedAt != "2026-11-25T07:56:48.000000Z" {
+		t.Fatalf("oldest unread: %+v", s.OldestUnread)
+	}
+	if len(s.Inbox) != 3 || s.Inbox[0].ID != "w1" || s.Inbox[0].Tickets[0] != 410 || len(s.Queue) != 1 || s.Queue[0].Title != "Benchmark just qa" || *s.Queue[0].Notes != "When idle." {
 		t.Fatalf("inbox %+v queue %+v", s.Inbox, s.Queue)
 	}
 	b, _ := json.Marshal(s)
-	for _, key := range []string{`"generatedAt"`, `"lastMessage"`, `"startedAt"`, `"lastAction"`, `"slackUrl"`, `"createdAt"`} {
+	for _, key := range []string{`"generatedAt"`, `"lastMessage"`, `"startedAt"`, `"lastAction"`, `"slackUrl"`, `"createdAt"`, `"oldestUnread"`, `"waitSeconds"`} {
 		if !strings.Contains(string(b), key) {
 			t.Errorf("JSON lacks %s", key)
 		}
@@ -246,7 +250,7 @@ func TestBuildKeepsGoingWhenSourcesFail(t *testing.T) {
 			return nil, errors.New("gateway unavailable")
 		},
 	})
-	if s.Orchestrator.State != "unknown" || len(s.Errors) < 3 || s.Now == nil || s.Children == nil || s.Inbox == nil {
+	if s.Orchestrator.State != "unknown" || len(s.Errors) < 3 || s.Now == nil || s.Children == nil || s.Inbox == nil || s.OldestUnread != nil {
 		t.Fatalf("snapshot: %+v", s)
 	}
 }
