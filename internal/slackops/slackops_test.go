@@ -469,3 +469,38 @@ func TestSendCarriesUnfurlToSlack(t *testing.T) {
 		}
 	}
 }
+
+// TestRecoverFailsEffectWhoseMessageWasDeleted: a prepared reaction whose
+// target message is gone becomes failed with message_not_found, recovery keeps
+// going, and the reaction write is never called.
+func TestRecoverFailsEffectWhoseMessageWasDeleted(t *testing.T) {
+	gone := slackapi.NewExternalError(slackapi.ReasonRejected, slackapi.DiagnosticMessageNotFound, "", nil)
+	web := fake.NewWeb(
+		fake.Step{Operation: fake.Permalink, Err: gone},
+		fake.Step{Operation: fake.Permalink}, fake.Step{Operation: fake.AddReaction},
+	)
+	svc, ledger := testService(t, web)
+	ctx := context.Background()
+	deleted, err := ledger.PrepareSlackEffect(ctx, "react-deleted", testTarget, store.SlackEffectIntent{Kind: store.SlackEffectReact, TargetMessageTS: "1700000000.000001", Emoji: "eyes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := ledger.PrepareSlackEffect(ctx, "react-live", testTarget, store.SlackEffectIntent{Kind: store.SlackEffectReact, TargetMessageTS: "1700000000.000002", Emoji: "eyes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Recover(ctx); err != nil {
+		t.Fatalf("recover = %v", err)
+	}
+	effect, err := ledger.GetSlackEffect(ctx, deleted.EffectID)
+	if err != nil || effect.State != store.SlackEffectFailed || effect.DiagnosticCode != store.SlackEffectDiagnosticMessageNotFound {
+		t.Fatalf("deleted target effect = %#v, %v", effect, err)
+	}
+	effect, err = ledger.GetSlackEffect(ctx, live.EffectID)
+	if err != nil || effect.State != store.SlackEffectConfirmed {
+		t.Fatalf("live effect = %#v, %v", effect, err)
+	}
+	if err := web.AssertDone(); err != nil {
+		t.Fatal(err)
+	}
+}

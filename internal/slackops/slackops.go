@@ -364,9 +364,38 @@ func (s *Service) executeExistingLocked(ctx context.Context, effect store.SlackE
 		return s.claimAndUpload(ctx, effect, sources)
 	}
 	if err := s.preflightEffect(ctx, effect); err != nil {
+		var failure *FailureError
+		if errors.As(err, &failure) && failure.Diagnostic == store.SlackEffectDiagnosticMessageNotFound {
+			return s.failMissingTarget(ctx, effect)
+		}
 		return effect, err
 	}
 	return s.claimAndCall(ctx, effect)
+}
+
+// failMissingTarget makes a recovered prepared effect whose target message no
+// longer exists terminal without calling the write API. Left prepared, it
+// would fail the same preflight on every recovery and stop gateway startup.
+// The schema only allows failed after a claim, so the effect is claimed and
+// then failed in place; a crash between the two leaves it ambiguous.
+func (s *Service) failMissingTarget(ctx context.Context, effect store.SlackEffect) (store.SlackEffect, error) {
+	claimed, err := s.store.ClaimSlackEffect(ctx, effect.ID)
+	if errors.Is(err, store.ErrSlackEffectTransition) {
+		current, getErr := s.store.GetSlackEffect(ctx, effect.ID)
+		if getErr != nil {
+			return store.SlackEffect{}, getErr
+		}
+		return current, terminalError(current)
+	}
+	if err != nil {
+		return effect, err
+	}
+	outcome := store.SlackEffectOutcome{State: store.SlackEffectFailed, DiagnosticCode: store.SlackEffectDiagnosticMessageNotFound}
+	failed, err := s.store.CommitSlackEffectOutcome(context.WithoutCancel(ctx), claimed.ID, outcome)
+	if err != nil {
+		return claimed, err
+	}
+	return failed, terminalError(failed)
 }
 
 func (s *Service) claimAndUpload(ctx context.Context, effect store.SlackEffect, sources []preparedUploadSource) (store.SlackEffect, error) {
